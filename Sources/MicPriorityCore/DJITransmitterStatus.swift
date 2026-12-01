@@ -120,7 +120,10 @@ final class DJIStatusMonitor: @unchecked Sendable {
             receiver.issue = "发射器状态已超时"
         }
         var iterator: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostInterface"), &iterator) == KERN_SUCCESS else {
+        let match = IOServiceMatching("IOUSBHostInterface") as NSMutableDictionary
+        match[kIOPropertyMatchKey] = ["idVendor": 0x2ca3, "idProduct": 0x4011,
+                                      "bInterfaceNumber": 6, "bInterfaceClass": 255]
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, match, &iterator) == KERN_SUCCESS else {
             publish()
             return
         }
@@ -129,11 +132,10 @@ final class DJIStatusMonitor: @unchecked Sendable {
         unavailable.removeAll()
         while case let service = IOIteratorNext(iterator), service != 0 {
             defer { IOObjectRelease(service) }
-            var raw: Unmanaged<CFMutableDictionary>?
-            guard IORegistryEntryCreateCFProperties(service, &raw, kCFAllocatorDefault, 0) == KERN_SUCCESS,
-                  let properties = raw?.takeRetainedValue() as? [String: Any],
-                  (properties["idVendor"] as? Int) == 0x2ca3, (properties["idProduct"] as? Int) == 0x4011,
-                  (properties["bInterfaceNumber"] as? Int) == 6, (properties["bInterfaceClass"] as? Int) == 255 else { continue }
+            var id: UInt64 = 0
+            guard IORegistryEntryGetRegistryEntryID(service, &id) == KERN_SUCCESS else { continue }
+            present.insert(id)
+            guard receivers[id] == nil else { continue }
             let options = IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)
             func property(_ key: String) -> String? {
                 IORegistryEntrySearchCFProperty(service, kIOServicePlane, key as CFString, kCFAllocatorDefault, options) as? String
@@ -142,21 +144,16 @@ final class DJIStatusMonitor: @unchecked Sendable {
                   let vendor = property("USB Vendor Name"), let product = property("USB Product Name") else { continue }
             // Matches the actual Apple USB audio UID, including receiver identity; never use display-name equality.
             let prefix = "AppleUSBAudioEngine:\(vendor):\(product):\(serial):"
-            var id: UInt64 = 0
-            guard IORegistryEntryGetRegistryEntryID(service, &id) == KERN_SUCCESS else { continue }
-            present.insert(id)
-            if receivers[id] == nil {
+            do {
+                // No capture/seize flags: leave audio drivers and other owners alone.
+                let interface = try IOUSBHostInterface(__ioService: service, options: [], queue: queue, interestHandler: nil)
                 do {
-                    // No capture/seize flags: leave audio drivers and other owners alone.
-                    let interface = try IOUSBHostInterface(__ioService: service, options: [], queue: queue, interestHandler: nil)
-                    do {
-                        let pipe = try interface.copyPipe(withAddress: 0x86)
-                        let receiver = Receiver(interface: interface, pipe: pipe, prefix: prefix)
-                        receivers[id] = receiver
-                        read(id, receiver)
-                    } catch { interface.destroy(); throw error }
-                } catch { unavailable[prefix] = "无法读取发射器状态（USB 接口不可用）" }
-            }
+                    let pipe = try interface.copyPipe(withAddress: 0x86)
+                    let receiver = Receiver(interface: interface, pipe: pipe, prefix: prefix)
+                    receivers[id] = receiver
+                    read(id, receiver)
+                } catch { interface.destroy(); throw error }
+            } catch { unavailable[prefix] = "无法读取发射器状态（USB 接口不可用）" }
         }
         for id in Array(receivers.keys) where !present.contains(id) {
             let old = receivers.removeValue(forKey: id)

@@ -50,7 +50,7 @@ final class HollylandStatusMonitor: @unchecked Sendable {
 
     private struct Slot {
         let device: IOHIDDevice
-        let buffer: UnsafeMutablePointer<UInt8>
+        let buffer: UnsafeMutablePointer<UInt8>?
         let key: String
         let openedAt: TimeInterval
         var lastValid: TimeInterval?
@@ -78,14 +78,9 @@ final class HollylandStatusMonitor: @unchecked Sendable {
             let context = Unmanaged.passUnretained(self).toOpaque()
             IOHIDManagerRegisterDeviceMatchingCallback(manager, hollylandMatched, context)
             IOHIDManagerRegisterDeviceRemovalCallback(manager, hollylandRemoved, context)
-            IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+            IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
             IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
             self.manager = manager
-            let timer = CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + pollInterval,
-                                                        pollInterval, 0, 0) { [weak self] _ in self?.tick() }
-            CFRunLoopAddTimer(CFRunLoopGetMain(), timer, .defaultMode)
-            self.timer = timer
-            tick()
         }
     }
 
@@ -94,13 +89,12 @@ final class HollylandStatusMonitor: @unchecked Sendable {
             guard running else { return }
             running = false
             if let timer {
-                CFRunLoopRemoveTimer(CFRunLoopGetMain(), timer, .defaultMode)
                 CFRunLoopTimerInvalidate(timer)
                 self.timer = nil
             }
             for key in Array(slots.keys) { detach(key) }
             if let manager {
-                IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+                IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
                 IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
                 self.manager = nil
             }
@@ -109,7 +103,7 @@ final class HollylandStatusMonitor: @unchecked Sendable {
         }
     }
 
-    fileprivate func attach(_ device: IOHIDDevice) {
+    fileprivate func attach(_ device: IOHIDDevice, lastValid: TimeInterval? = nil) {
         guard running, slots.count < 4 else { return }
         guard let serial = IOHIDDeviceGetProperty(device, kIOHIDSerialNumberKey as CFString) as? String,
               !serial.isEmpty else { return }
@@ -119,8 +113,8 @@ final class HollylandStatusMonitor: @unchecked Sendable {
         guard hasVendorCollection(device) else { return }
         let openedAt = ProcessInfo.processInfo.systemUptime
         guard IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess else {
-            slots[key] = Slot(device: device, buffer: UnsafeMutablePointer<UInt8>.allocate(capacity: 128),
-                              key: key, openedAt: openedAt, issue: HollylandAvailability.unreadableIssue,
+            slots[key] = Slot(device: device, buffer: nil,
+                              key: key, openedAt: openedAt, lastValid: lastValid, issue: HollylandAvailability.unreadableIssue,
                               reported: true, givenUp: true)
             publish()
             return
@@ -128,18 +122,35 @@ final class HollylandStatusMonitor: @unchecked Sendable {
         let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: 128)
         IOHIDDeviceRegisterInputReportCallback(device, buffer, 128, hollylandReport,
                                                Unmanaged.passUnretained(self).toOpaque())
-        IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
         slots[key] = Slot(device: device, buffer: buffer, key: key, openedAt: openedAt,
-                          issue: HollylandAvailability.pendingIssue, reported: true)
+                          lastValid: lastValid, issue: HollylandAvailability.pendingIssue, reported: true)
         publish()
     }
 
-    fileprivate func detach(_ key: String) {
-        guard let slot = slots.removeValue(forKey: key) else { return }
-        IOHIDDeviceUnscheduleFromRunLoop(slot.device, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
-        IOHIDDeviceRegisterInputReportCallback(slot.device, slot.buffer, 128, nil, nil)
+    // A busy HID interface can remain plugged in after its other owner releases it.
+    func retryUnavailable() {
+        DispatchQueue.main.async { [self] in
+            guard running else { return }
+            for slot in slots.values.filter({ $0.givenUp && $0.reported }) {
+                closeSlot(slot.key)
+                // A receiver that previously replied stays subject to link checks after reopening.
+                attach(slot.device, lastValid: slot.lastValid)
+            }
+            publish()
+        }
+    }
+
+    private func closeSlot(_ key: String) {
+        guard let slot = slots.removeValue(forKey: key), let buffer = slot.buffer else { return }
+        IOHIDDeviceUnscheduleFromRunLoop(slot.device, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+        IOHIDDeviceRegisterInputReportCallback(slot.device, buffer, 128, nil, nil)
         IOHIDDeviceClose(slot.device, IOOptionBits(kIOHIDOptionsTypeNone))
-        slot.buffer.deallocate()
+        buffer.deallocate()
+    }
+
+    fileprivate func detach(_ key: String) {
+        closeSlot(key)
         publish()
     }
 
@@ -171,6 +182,7 @@ final class HollylandStatusMonitor: @unchecked Sendable {
         slots[key]?.failedWrites = 0
         slots[key]?.issue = status.issue
         slots[key]?.reported = true
+        slots[key]?.givenUp = false
         publish()
     }
     private func tick() {
@@ -217,6 +229,18 @@ final class HollylandStatusMonitor: @unchecked Sendable {
 
     private func publish() {
         guard running, let callback else { return }
+        // IOHIDManager still receives hotplug events with no heartbeat timer installed.
+        if slots.values.contains(where: { !$0.givenUp }) {
+            if timer == nil {
+                let heartbeat = CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent(),
+                                                              pollInterval, 0, 0) { [weak self] _ in self?.tick() }
+                CFRunLoopAddTimer(CFRunLoopGetMain(), heartbeat, .commonModes)
+                timer = heartbeat
+            }
+        } else if let timer {
+            CFRunLoopTimerInvalidate(timer)
+            self.timer = nil
+        }
         var values: [String: String?] = [:]
         for slot in slots.values where slot.reported { values[slot.key] = .some(slot.issue) }
         guard values != lastPublished else { return }

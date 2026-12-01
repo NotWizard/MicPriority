@@ -67,6 +67,7 @@ public struct InputPreferences: Codable, Equatable, Sendable {
         guard value.version == 1 else { throw AudioFailure("配置版本不受支持，请先备份配置") }
         var seen = Set<String>()
         value.priorities = value.priorities.filter { !$0.uid.isEmpty && seen.insert($0.uid).inserted }
+        if value.priorities.isEmpty { value.automaticEnabled = false }
         return value
     }
 }

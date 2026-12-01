@@ -72,9 +72,12 @@ func checkUpdates() throws {
         try AppUpdate.run("/usr/bin/ditto", [new.path, intel.path])
         let intelExecutable = intel.appendingPathComponent("Contents/MacOS/MicPriority")
         try fm.removeItem(at: intelExecutable)
-        try AppUpdate.run("/usr/bin/lipo", [old.appendingPathComponent("Contents/MacOS/MicPriority").path,
-                                           "-thin", "x86_64", "-output", intelExecutable.path])
+        let stub = root.appendingPathComponent("intel.c")
+        try Data("int main(void) { return 0; }\n".utf8).write(to: stub)
+        try AppUpdate.run("/usr/bin/xcrun", ["clang", "-arch", "x86_64", "-mmacosx-version-min=13.0",
+                                            stub.path, "-o", intelExecutable.path])
         try AppUpdate.run("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", intel.path])
+        try AppUpdate.run("/usr/bin/codesign", ["--verify", "--strict", intel.path])
         rejects { try AppUpdate.validate(intel, version: newVersion) }
         print("PASS: native architecture API rejects a validly signed Intel-only app")
         let stage = try AppUpdate.stage(new, target: target, version: newVersion)
@@ -88,7 +91,11 @@ func checkUpdates() throws {
         try AppUpdate.replace(target: target, root: stage, version: newVersion)
         try AppUpdate.validate(target, version: newVersion)
         try expect(Data(contentsOf: stage.appendingPathComponent("previous.app/Contents/Info.plist")) == original)
+        // A still-running old process may check after a manual installation has replaced its bundle.
+        rejects { _ = try AppUpdate.stage(new, target: target, version: newVersion) }
+        let oldVersion = Bundle(url: old)!.object(forInfoDictionaryKey: "CFBundleShortVersionString") as! String
+        rejects { _ = try AppUpdate.stage(old, target: target, version: oldVersion) }
         rejects { try AppUpdate.replace(target: target, root: stage, version: newVersion) }
-        print("PASS: real signed bundle staging, invalid update leaves old app intact, same-volume replacement and backup")
+        print("PASS: signed bundle staging, replacement and backup; already installed versions and downgrades rejected before quitting")
     }
 }

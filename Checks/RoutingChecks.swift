@@ -13,6 +13,7 @@ enum RoutingChecks {
         checkMiRemoteStatus()
         checkDJIStatus()
         checkHollylandStatus()
+        try checkTransientScanFailure()
         let now = Date(timeIntervalSince1970: 1000)
         let a = AudioInput(uid: "A", deviceID: 1, name: "同名麦克风")
         let b = AudioInput(uid: "B", deviceID: 2, name: "同名麦克风")
@@ -95,6 +96,9 @@ enum RoutingChecks {
         let sanitized = try InputPreferences.decode(JSONEncoder().encode(preferences))
         precondition(sanitized.priorities.map(\.uid) == ["B", "A"])
         mustThrow { _ = try InputPreferences.decode(Data("broken".utf8)) }
+        preferences.priorities = []
+        let empty = try InputPreferences.decode(JSONEncoder().encode(preferences))
+        precondition(!empty.automaticEnabled)
         preferences.version = 99
         mustThrow { _ = try InputPreferences.decode(JSONEncoder().encode(preferences)) }
         precondition(!InputPreferences().automaticEnabled)
@@ -123,6 +127,41 @@ enum RoutingChecks {
             try await liveSwitchAndRestore(audio)
         }
         print("All routing checks passed.")
+    }
+
+    private static func checkTransientScanFailure() throws {
+        // Both closures access the fault on the serial HAL queue. Only a scheduled retry
+        // can clear it, so a coincidental device notification cannot make the check pass.
+        final class Fault: @unchecked Sendable {
+            enum Phase { case enumeration, unidentifiedDevice, retryingDevice, healthy }
+            var phase: Phase = .enumeration
+        }
+        let fault = Fault()
+        let recovered = DispatchSemaphore(value: 0)
+        let suite = "MicPriority.scan-check.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let audio = AudioDevices(defaults: defaults) {
+            switch fault.phase {
+            case .enumeration: throw AudioFailure("Injected device-list failure")
+            case .unidentifiedDevice, .retryingDevice: return [.max] // Like a HAL object removed between the two property reads.
+            case .healthy: return []
+            }
+        }
+        audio.start { result, event in
+            switch (fault.phase, result) {
+            case (.enumeration, .failure): fault.phase = .unidentifiedDevice
+            case (.unidentifiedDevice, .success) where event == .refreshed: fault.phase = .retryingDevice
+            case (.retryingDevice, .success) where event == .refreshed: fault.phase = .healthy
+            case (.healthy, .success): recovered.signal()
+            default: break
+            }
+        }
+        defer { audio.stop() }
+        guard recovered.wait(timeout: .now() + 8) == .success else {
+            throw AudioFailure("Device scan did not recover from a transient failure")
+        }
+        print("PASS: failed enumeration and an unreadable HAL device recover without a manual refresh")
     }
 
     private static func checkMiRemoteStatus() {

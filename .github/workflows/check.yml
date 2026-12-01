@@ -1,0 +1,19 @@
+name: Check MicPriority
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Check routing and updates
+        run: ./scripts/check.sh
+      - name: Build, package and verify the app
+        run: ./scripts/package.sh

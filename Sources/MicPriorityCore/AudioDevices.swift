@@ -7,8 +7,9 @@ public enum AudioEvent: Sendable {
 
 // All HAL operations and listener storage stay on this queue; callbacks only deliver immutable snapshots.
 public final class AudioDevices: @unchecked Sendable {
+    private let readDeviceIDs: () throws -> [AudioDeviceID]
     private let miRemote: MiRemoteStatusMonitor
-    private var miRemoteStarted = false
+    private var miRemoteSubscription: UUID?
     private var miRemoteIssue: String? = "正在检测小米遥控器"
     private let dji = DJIStatusMonitor()
     private var djiStates: [String: String?] = [:]
@@ -27,10 +28,20 @@ public final class AudioDevices: @unchecked Sendable {
     private var monitoringIssues: [String] = []
     private var callback: (@Sendable (Result<AudioSnapshot, AudioFailure>, AudioEvent) -> Void)?
 
-    public init(defaults: UserDefaults = .standard) { miRemote = MiRemoteStatusMonitor(defaults: defaults) }
+    private var retryWork: DispatchWorkItem?
+    private var retryIndex = 0
+
+    public convenience init(defaults: UserDefaults = .standard) {
+        self.init(defaults: defaults, readDeviceIDs: Self.deviceIDs)
+    }
+
+    package init(defaults: UserDefaults, readDeviceIDs: @escaping () throws -> [AudioDeviceID]) {
+        self.readDeviceIDs = readDeviceIDs
+        miRemote = MiRemoteStatusMonitor(defaults: defaults)
+    }
 
     public func currentSnapshot() throws -> AudioSnapshot {
-        try queue.sync { try snapshot() }
+        try queue.sync { try snapshot(ids: readDeviceIDs()).value }
     }
 
     public func start(_ callback: @escaping @Sendable (Result<AudioSnapshot, AudioFailure>, AudioEvent) -> Void) {
@@ -60,13 +71,14 @@ public final class AudioDevices: @unchecked Sendable {
     public func stop() {
         queue.sync {
             // Serialize shutdown after any queued start, so metadata monitors cannot start after stop.
+            resetRetries()
             dji.stop()
             hollyland.stop()
             miRemote.stop()
             remove(&systemListeners)
             remove(&deviceListeners)
             monitoredIDs.removeAll()
-            miRemoteStarted = false
+            miRemoteSubscription = nil
             miRemoteIssue = "正在检测小米遥控器"
             djiStates.removeAll()
             hollylandStates.removeAll()
@@ -77,10 +89,10 @@ public final class AudioDevices: @unchecked Sendable {
     public func refresh(rebuildListeners: Bool = false) {
         queue.async {
             guard self.callback != nil else { return }
+            self.resetRetries()
             if rebuildListeners {
-                self.remove(&self.deviceListeners)
-                self.monitoredIDs.removeAll()
-                self.rebuildSystemListeners()
+                self.hollyland.retryUnavailable()
+                self.rebuildListeners()
             }
             self.publish(.refreshed)
         }
@@ -90,7 +102,7 @@ public final class AudioDevices: @unchecked Sendable {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 do {
-                    guard let input = try self.snapshot().inputs.first(where: { $0.uid == uid }), input.isAvailable else {
+                    guard let input = try self.snapshot(ids: self.readDeviceIDs()).value.inputs.first(where: { $0.uid == uid }), input.isAvailable else {
                         throw AudioFailure("目标输入已断开或暂不可用")
                     }
                     var address = Self.address(kAudioHardwarePropertyDefaultInputDevice)
@@ -139,7 +151,7 @@ public final class AudioDevices: @unchecked Sendable {
         return value.takeRetainedValue() as String
     }
 
-    private func deviceIDs() throws -> [AudioDeviceID] {
+    private static func deviceIDs() throws -> [AudioDeviceID] {
         var address = Self.address(kAudioHardwarePropertyDevices)
         var size: UInt32 = 0
         try Self.check(AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size),
@@ -177,11 +189,15 @@ public final class AudioDevices: @unchecked Sendable {
         return buffers.reduce(0) { $0 + Int($1.mNumberChannels) }
     }
 
-    private func snapshot() throws -> AudioSnapshot {
-        let ids = try deviceIDs()
+    private func snapshot(ids: [AudioDeviceID]) throws -> (value: AudioSnapshot, incomplete: Bool) {
+        var incomplete = false
         var inputs: [AudioInput] = []
         for device in ids {
-            guard let uid = try? string(device, kAudioDevicePropertyDeviceUID), !uid.isEmpty else { continue }
+            guard let uid = try? string(device, kAudioDevicePropertyDeviceUID), !uid.isEmpty else {
+                // The HAL listed this object but cannot yet identify it, e.g. during hotplug.
+                incomplete = true
+                continue
+            }
             let channels = try? inputChannels(device)
             guard (channels ?? 0) > 0 || knownInputs.contains(uid) else { continue }
             if (channels ?? 0) > 0 { knownInputs.insert(uid) }
@@ -189,6 +205,7 @@ public final class AudioDevices: @unchecked Sendable {
             let alive = try? number(device, kAudioDevicePropertyDeviceIsAlive)
             let allowed = try? number(device, kAudioDevicePropertyDeviceCanBeDefaultDevice, scope: kAudioObjectPropertyScopeInput)
             var issue = channels == nil || alive == nil || allowed == nil ? "无法读取完整设备状态" : nil
+            if issue != nil, alive != 0 { incomplete = true }
             if issue == nil, uid.hasPrefix("AppleUSBAudioEngine:DJI Technology Co., Ltd.:Wireless Mic Rx:") {
                 let matched = djiStates.first { uid.hasPrefix($0.key) }
                 issue = matched.map { $0.value } ?? "正在检测发射器"
@@ -203,19 +220,21 @@ public final class AudioDevices: @unchecked Sendable {
                                      canBeDefault: allowed.map { $0 == 1 }, issue: issue))
         }
         let current = try number(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice)
-        let currentUID = current == kAudioObjectUnknown ? nil : try? string(current, kAudioDevicePropertyDeviceUID)
+        // An unreadable current UID during a hotplug is not evidence that there is no default.
+        let currentUID = current == kAudioObjectUnknown ? nil : try string(current, kAudioDevicePropertyDeviceUID)
         let currentName = current == kAudioObjectUnknown ? nil : try? string(current, kAudioObjectPropertyName)
-        return AudioSnapshot(inputs: inputs.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending },
-                             defaultUID: currentUID, defaultName: currentName, monitoringIssues: monitoringIssues)
+        return (AudioSnapshot(inputs: inputs.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending },
+                             defaultUID: currentUID, defaultName: currentName, monitoringIssues: monitoringIssues), incomplete)
     }
 
     private func publish(_ event: AudioEvent) {
         guard callback != nil else { return }
         do {
-            let ids = Set(try deviceIDs())
-            if ids != monitoredIDs {
+            let ids = try readDeviceIDs()
+            let idSet = Set(ids)
+            if idSet != monitoredIDs {
                 remove(&deviceListeners)
-                monitoredIDs = ids
+                monitoredIDs = idSet
                 for device in ids {
                     add(device, kAudioDevicePropertyDeviceIsAlive, event: .deviceStateChanged, to: &deviceListeners)
                     add(device, kAudioDevicePropertyStreamConfiguration, scope: kAudioObjectPropertyScopeInput,
@@ -225,22 +244,58 @@ public final class AudioDevices: @unchecked Sendable {
                     add(device, kAudioObjectPropertyName, event: .deviceStateChanged, to: &deviceListeners)
                 }
             }
-            let value = try snapshot()
-            if !miRemoteStarted, value.inputs.contains(where: { $0.uid == MiRemoteAvailability.uid }) {
-                miRemoteStarted = true
+            let (value, incomplete) = try snapshot(ids: ids)
+            let hasMiRemote = value.inputs.contains { $0.uid == MiRemoteAvailability.uid }
+            if miRemoteSubscription == nil, hasMiRemote {
+                let subscription = UUID()
+                miRemoteSubscription = subscription
                 miRemote.start { [weak self] issue in
                     guard let self else { return }
                     self.queue.async {
-                        guard self.callback != nil else { return }
+                        guard self.callback != nil, self.miRemoteSubscription == subscription else { return }
                         self.miRemoteIssue = issue
                         self.publish(.deviceStateChanged)
                     }
                 }
             }
+            if miRemoteSubscription != nil, !hasMiRemote {
+                miRemoteSubscription = nil
+                miRemote.stop()
+                miRemoteIssue = "正在检测小米遥控器"
+            }
+            if incomplete || !monitoringIssues.isEmpty { scheduleRetry() } else { resetRetries() }
             callback?(.success(value), event)
         } catch {
+            scheduleRetry()
             callback?(.failure(error as? AudioFailure ?? AudioFailure(error.localizedDescription)), event)
         }
+    }
+
+    private func resetRetries() {
+        retryWork?.cancel()
+        retryWork = nil
+        retryIndex = 0
+    }
+
+    private func scheduleRetry() {
+        // A failed HAL read need not be followed by a device notification.
+        let delays = [0.25, 1.0, 3.0]
+        guard retryWork == nil, retryIndex < delays.count else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.callback != nil else { return }
+            self.retryWork = nil
+            if !self.monitoringIssues.isEmpty { self.rebuildListeners() }
+            self.publish(.refreshed)
+        }
+        retryWork = work
+        queue.asyncAfter(deadline: .now() + delays[retryIndex], execute: work)
+        retryIndex += 1
+    }
+
+    private func rebuildListeners() {
+        remove(&deviceListeners)
+        monitoredIDs.removeAll()
+        rebuildSystemListeners()
     }
 
     private func rebuildSystemListeners() {
@@ -260,9 +315,9 @@ public final class AudioDevices: @unchecked Sendable {
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             guard let self, self.callback != nil else { return }
             if case .serviceRestarted = event {
-                self.remove(&self.deviceListeners)
-                self.monitoredIDs.removeAll()
-                self.rebuildSystemListeners()
+                self.hollyland.retryUnavailable()
+                self.resetRetries()
+                self.rebuildListeners()
             }
             self.publish(event)
         }

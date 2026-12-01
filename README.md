@@ -23,7 +23,7 @@ MicPriority 最初来自 AI coding 和 vibe coding 中一个反复出现的小�
 
 **[下载最新版](https://github.com/NotWizard/MicPriority/releases/latest)** · macOS 13 或更新版本，**仅支持 Apple Silicon（M 系列芯片）**。
 
-1. 下载 `MicPriority-0.3.2-macOS-apple-silicon.zip` 并解压。
+1. 下载 `MicPriority-<版本号>-macOS-apple-silicon.zip` 并解压。
 2. 将 `MicPriority.app` 移到“应用程序”，然后打开。
 3. 菜单栏出现 P 麦克风图标，点击即可开始设置。
 
@@ -109,7 +109,7 @@ cd MicPriority
 open dist/MicPriority.app
 ```
 
-构建脚本只生成 Apple Silicon（arm64）应用。
+构建脚本生成 Apple Silicon（arm64）应用。如需分发，运行 `./scripts/package.sh`，即可在 `dist/` 取得签名已校验的 ZIP 和 SHA-256 文件。
 
 构建脚本自动生成菜单栏矢量 PDF 与完整 App 图标，并验证本机签名。公开安装包没有 Apple 公证；有 Developer ID 的维护者可通过 `MIC_PRIORITY_SIGN_IDENTITY` 指定已有签名身份，并另行完成公证。
 

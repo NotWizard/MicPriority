@@ -199,6 +199,8 @@ public enum AppUpdate {
               fm.isWritableFile(atPath: target.path) else {
             throw AudioFailure("当前应用位置无法直接更新。请先将应用移到可写的“应用程序”目录，再打开并重试。")
         }
+        // A manual installation can replace the bundle while the older process is still running.
+        try requireUpgrade(version, over: target)
         let root = target.deletingLastPathComponent().appendingPathComponent(".MicPriority-update-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         do {
@@ -228,8 +230,7 @@ public enum AppUpdate {
         let staged = root.appendingPathComponent("MicPriority.app")
         let backup = root.appendingPathComponent("previous.app")
         try validate(staged, version: version)
-        guard let oldVersion = try information(target)["CFBundleShortVersionString"] as? String,
-              try ReleaseVersion(version) > ReleaseVersion(oldVersion) else { throw AudioFailure("更新版本必须高于当前版本。") }
+        try requireUpgrade(version, over: target)
         try fm.moveItem(at: target, to: backup)
         do {
             try fm.moveItem(at: staged, to: target)
@@ -238,6 +239,15 @@ public enum AppUpdate {
             if fm.fileExists(atPath: target.path) { try fm.moveItem(at: target, to: staged) }
             try fm.moveItem(at: backup, to: target)
             throw error
+        }
+    }
+
+    private static func requireUpgrade(_ version: String, over target: URL) throws {
+        guard let installed = try information(target)["CFBundleShortVersionString"] as? String else {
+            throw AudioFailure("无法读取已安装的版本。")
+        }
+        guard try ReleaseVersion(version) > ReleaseVersion(installed) else {
+            throw AudioFailure("磁盘上已安装 \(installed)。请退出 MicPriority 并重新打开，使用已安装的版本。")
         }
     }
 

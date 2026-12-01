@@ -95,7 +95,9 @@ final class InputController: ObservableObject {
 
     var isSwitching: Bool { pending != nil }
     var currentName: String {
-        if !snapshotAvailable { return snapshot.defaultName.map { "上次检测：\($0)" } ?? "正在检测输入…" }
+        if !snapshotAvailable {
+            return snapshot.defaultName.map { "上次检测：\($0)" } ?? (routingIssue == nil ? "正在检测输入…" : "当前输入未知")
+        }
         return snapshot.defaultName ?? "未检测到默认输入"
     }
     var temporaryMinutes: Int { Int(temporaryDuration / 60) }
@@ -148,6 +150,10 @@ final class InputController: ObservableObject {
     func remove(_ uid: String) {
         guard !configurationBlocked else { return }
         preferences.priorities.removeAll { $0.uid == uid }
+        if preferences.priorities.isEmpty && preferences.automaticEnabled {
+            setAutomatic(false)
+            return
+        }
         persist()
         evaluate()
     }
@@ -263,6 +269,15 @@ final class InputController: ObservableObject {
     }
 
     private func receive(_ result: Result<AudioSnapshot, AudioFailure>, event: AudioEvent) {
+        guard !suspended else { return }
+        if case .serviceRestarted = event {
+            confirmationTask?.cancel()
+            pending = nil
+            availableSince.removeAll()
+            protection = SwitchProtection()
+            lastConfirmedUID = nil
+            lastReason = "音频服务已重启，重新检测输入"
+        }
         guard case let .success(newSnapshot) = result else {
             if case let .failure(error) = result {
                 snapshotAvailable = false
@@ -292,16 +307,8 @@ final class InputController: ObservableObject {
             }
         }
         if namesChanged && !configurationBlocked { persist() }
-        if case .serviceRestarted = event {
-            confirmationTask?.cancel()
-            pending = nil
-            protection = SwitchProtection()
-            lastConfirmedUID = nil
-            lastReason = "音频服务已恢复，重新检测输入"
-        }
         if let request = pending, newSnapshot.defaultUID == request.uid {
             finish(request)
-            return
         }
         if case .defaultChanged = event, pending == nil, preferences.automaticEnabled,
            temporary == nil, old.defaultUID != newSnapshot.defaultUID,
@@ -311,14 +318,9 @@ final class InputController: ObservableObject {
                 preferences.automaticEnabled = false
                 temporary = nil
                 issue = "有其他来源反复切换输入，自动管理已暂停"
-                lastReason = "可在“更多”中恢复自动"
+                lastReason = "可重新开启顶部的自动切换"
                 persist()
             }
-        }
-        if !newSnapshot.monitoringIssues.isEmpty {
-            setRoutingIssue("设备监听异常，请重新检测：\(newSnapshot.monitoringIssues.joined(separator: "；"))")
-            evaluationTask?.cancel()
-            return
         }
         if case .initial = event, issue == nil {
             lastReason = preferences.automaticEnabled ? "按优先级自动选择输入" :
@@ -329,7 +331,12 @@ final class InputController: ObservableObject {
 
     private func evaluate() {
         evaluationTask?.cancel()
-        guard !suspended, !configurationBlocked, snapshotAvailable, pending == nil else { return }
+        guard !suspended, !configurationBlocked, snapshotAvailable else { return }
+        if !snapshot.monitoringIssues.isEmpty {
+            setRoutingIssue("设备监听异常，请重新检测：\(snapshot.monitoringIssues.joined(separator: "；"))")
+            return
+        }
+        guard pending == nil else { return }
         let now = Date()
         protection.advance(to: now)
         let decision = decision(at: now)
@@ -340,7 +347,6 @@ final class InputController: ObservableObject {
         guard preferences.automaticEnabled else { return }
         let next = [decision.nextEvaluationAt, protection.nextRecoveryAt].compactMap { $0 }.min()
         schedule(at: next)
-        guard snapshot.monitoringIssues.isEmpty else { return }
         guard let target = decision.targetUID else {
             setRoutingIssue("优先级列表中没有可用输入，等待设备恢复")
             return
@@ -370,9 +376,10 @@ final class InputController: ObservableObject {
     }
 
     private func setRoutingIssue(_ message: String?) {
-        if let message { issue = message }
-        else if issue == routingIssue { issue = nil }
-        routingIssue = message
+        defer { routingIssue = message }
+        // Keep actionable settings errors visible while audio monitoring recovers.
+        guard !configurationBlocked, issue == nil || issue == routingIssue else { return }
+        issue = message
     }
 
     private func beginSwitch(uid: String, reason: String, attempt: Int = 0, manual: Bool = false) {
@@ -391,9 +398,12 @@ final class InputController: ObservableObject {
         }
         Task { [weak self, audio] in
             guard let self, self.pending?.token == request.token else { return }
-            guard !self.suspended, self.preferences.automaticEnabled || request.manual else {
+            // Main-actor actions may pause, remove or reorder the target before this task runs.
+            guard !self.suspended, self.snapshotAvailable, self.input(uid)?.isAvailable == true,
+                  request.manual || (self.snapshot.monitoringIssues.isEmpty && self.decision(at: Date()).targetUID == uid) else {
                 self.pending = nil
                 self.confirmationTask?.cancel()
+                self.evaluate()
                 return
             }
             do { try await audio.setDefaultInput(uid: uid) }
@@ -409,7 +419,6 @@ final class InputController: ObservableObject {
         setRoutingIssue(nil)
         lastReason = request.reason
         logger.info("Default input confirmed; reason=\(request.reason, privacy: .private)")
-        evaluate()
     }
 
     private func failed(_ request: SwitchRequest, message: String) {
@@ -417,6 +426,9 @@ final class InputController: ObservableObject {
         confirmationTask?.cancel()
         pending = nil
         logger.error("Switch failed: \(message, privacy: .public)")
+        // A scan failure already reports the unknown route. Do not retry or quarantine
+        // an input based on the old snapshot. A fresh observation will resume routing.
+        guard snapshotAvailable else { return }
         if request.attempt == 0, input(request.uid)?.isAvailable == true,
            request.manual || (preferences.automaticEnabled && decision(at: Date()).targetUID == request.uid) {
             beginSwitch(uid: request.uid, reason: request.reason, attempt: 1, manual: request.manual)
@@ -441,6 +453,7 @@ final class InputController: ObservableObject {
 
     private func wake() {
         suspended = false
+        snapshotAvailable = false
         availableSince.removeAll()
         protection = SwitchProtection()
         lastConfirmedUID = nil

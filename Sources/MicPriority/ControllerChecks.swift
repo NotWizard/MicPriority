@@ -96,9 +96,14 @@ enum ControllerChecks {
         try AppUpdate.validate(target, version: BrandArtwork.version)
         guard !fm.fileExists(atPath: failedStage.path) else { throw AudioFailure("Rollback left a stale install stage") }
         let restoreDeadline = Date().addingTimeInterval(5)
-        while !NSRunningApplication.runningApplications(withBundleIdentifier: AppUpdate.bundleID).contains(where: {
-            $0.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path == target.path
-        }) && Date() < restoreDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
+        func restoredAppIsRunning() -> Bool {
+            NSRunningApplication.runningApplications(withBundleIdentifier: AppUpdate.bundleID).contains {
+                $0.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path == target.path &&
+                    $0.isFinishedLaunching && !$0.isTerminated
+            }
+        }
+        while !restoredAppIsRunning() && Date() < restoreDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
+        guard restoredAppIsRunning() else { throw AudioFailure("Restored app failed to relaunch after rollback") }
         print("PASS: a validly signed newer app that exits at startup rolls back to the previous working version")
     }
 
@@ -178,6 +183,19 @@ enum ControllerChecks {
             let restored = try AudioDevices().currentSnapshot()
             guard restored.defaultUID == original else { throw AudioFailure("Original system input not restored") }
             print("PASS: pause and original input restoration; normal app preferences untouched")
+            controller.setAutomatic(true)
+            controller.remove(alternate.uid)
+            controller.remove(original)
+            guard !controller.preferences.automaticEnabled, controller.temporary == nil,
+                  let data = defaults.data(forKey: "inputPreferences"),
+                  !(try InputPreferences.decode(data)).automaticEnabled else {
+                throw AudioFailure("Removing the last priority did not persist a paused controller")
+            }
+            try wait("cancel removed target") { !controller.isSwitching }
+            guard try AudioDevices().currentSnapshot().defaultUID == original else {
+                throw AudioFailure("A removed target was selected by a queued automatic switch")
+            }
+            print("PASS: removing the last priority pauses routing and cancels a queued write")
         } catch {
             controller.setAutomatic(false)
             do {

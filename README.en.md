@@ -23,7 +23,7 @@ The transmitter gets turned off and back on, while its receiver often stays plug
 
 **[Download the latest release](https://github.com/NotWizard/MicPriority/releases/latest)** · macOS 13 or later, **Apple Silicon (M-series) only**.
 
-1. Download and extract `MicPriority-0.3.2-macOS-apple-silicon.zip`.
+1. Download and extract `MicPriority-<version>-macOS-apple-silicon.zip`.
 2. Move `MicPriority.app` to Applications and open it.
 3. Click the P microphone icon in the menu bar to configure your priorities.
 
@@ -109,7 +109,7 @@ cd MicPriority
 open dist/MicPriority.app
 ```
 
-The build script produces an Apple Silicon (arm64) app only.
+The build script produces an Apple Silicon (arm64) app. To distribute it, run `./scripts/package.sh` to create the ZIP and its SHA-256 checksum in `dist/`. The script verifies the app signature after extracting the ZIP.
 
 The script generates the menu bar vector PDF and App icons, then validates the local signature. The public package is not notarized. Maintainers with a Developer ID can set `MIC_PRIORITY_SIGN_IDENTITY` and complete notarization separately.
 
