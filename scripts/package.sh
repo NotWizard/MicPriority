@@ -11,7 +11,7 @@ trap 'rm -rf "$stage"' EXIT
 /usr/bin/ditto -c -k --norsrc --keepParent MicPriority.app "$stage/$asset"
 /usr/bin/ditto -x -k "$stage/$asset" "$stage/check"
 /usr/bin/codesign --verify --deep --strict "$stage/check/MicPriority.app"
-/usr/bin/lipo -verify_arch arm64 "$stage/check/MicPriority.app/Contents/MacOS/MicPriority"
+/usr/bin/lipo "$stage/check/MicPriority.app/Contents/MacOS/MicPriority" -verify_arch arm64
 (cd "$stage" && shasum -a 256 "$asset" > "$asset.sha256")
 mv -f "$stage/$asset" "$stage/$asset.sha256" .
 echo "$PWD/$asset"
