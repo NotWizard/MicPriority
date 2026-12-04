@@ -53,7 +53,7 @@ Captured from the app running on a real Mac, with its actual device order and sy
 
 | Action or state | Result |
 |---|---|
-| Current system input | Only that row has a checkmark with a soft green background; numbers show priority |
+| Current system input | Only that row is highlighted with a system-blue checkmark; numbers show priority |
 | Select another input | Use it temporarily for 30 minutes while automatic mode is enabled, without changing priority order |
 | Select the highest available ranked input | End the temporary override and continue automatic routing |
 | Disable automatic mode | Selecting an input performs a single switch; external choices are left alone |

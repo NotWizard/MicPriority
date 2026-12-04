@@ -4,6 +4,8 @@ import SwiftUI
 
 // AppKit owns gap insertion, scrolling and drag cancellation; ordering commits only on drop.
 struct PriorityTable: NSViewRepresentable {
+    static let rowHeight: CGFloat = 50
+
     @ObservedObject var controller: InputController
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -12,7 +14,7 @@ struct PriorityTable: NSViewRepresentable {
         table.headerView = nil
         table.style = .plain
         table.backgroundColor = .clear
-        table.rowHeight = 56
+        table.rowHeight = Self.rowHeight
         table.intercellSpacing = .zero
         table.selectionHighlightStyle = .none
         table.allowsMultipleSelection = false
@@ -80,14 +82,28 @@ struct PriorityTable: NSViewRepresentable {
             session.animatesToStartingPositionsOnCancelOrFail = true
             if let index = rowIndexes.first, displayedUIDs.indices.contains(index) {
                 let name = parent.controller.name(displayedUIDs[index])
-                let preview = NSImage(size: NSSize(width: 240, height: 34), flipped: false) { bounds in
-                    NSColor.controlBackgroundColor.setFill()
-                    NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8).fill()
-                    let style = NSMutableParagraphStyle(); style.lineBreakMode = .byTruncatingTail
-                    ("\(index + 1)   \(name)" as NSString).draw(in: bounds.insetBy(dx: 12, dy: 9), withAttributes: [
-                        .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.labelColor,
-                        .paragraphStyle: style
-                    ])
+                let appearance = tableView.effectiveAppearance
+                let preview = NSImage(size: NSSize(width: 248, height: 34), flipped: false) { bounds in
+                    appearance.performAsCurrentDrawingAppearance {
+                        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 9, yRadius: 9)
+                        NSColor.windowBackgroundColor.setFill()
+                        shape.fill()
+                        NSColor.separatorColor.withAlphaComponent(0.6).setStroke()
+                        shape.lineWidth = 0.75
+                        shape.stroke()
+
+                        let style = NSMutableParagraphStyle()
+                        style.lineBreakMode = .byTruncatingTail
+                        let title = NSMutableAttributedString(string: "\(index + 1)   ", attributes: [
+                            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
+                            .foregroundColor: NSColor.systemBlue, .paragraphStyle: style
+                        ])
+                        title.append(NSAttributedString(string: name, attributes: [
+                            .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+                            .foregroundColor: NSColor.labelColor, .paragraphStyle: style
+                        ]))
+                        title.draw(in: bounds.insetBy(dx: 12, dy: 9))
+                    }
                     return true
                 }
                 session.enumerateDraggingItems(options: [], for: tableView, classes: [NSPasteboardItem.self], searchOptions: [:]) { item, _, _ in

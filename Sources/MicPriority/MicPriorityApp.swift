@@ -138,16 +138,17 @@ enum Launcher {
             guard controller.snapshotAvailable else { throw AudioFailure("No live snapshot for preview") }
             let view = NSHostingView(rootView: InputMenuView(controller: controller, updater: AppUpdater())
                 .background(Color(nsColor: .windowBackgroundColor)))
-            let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 340, height: 500),
+            let width = InputMenuView.panelWidth
+            let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: width, height: 500),
                                   styleMask: [.borderless], backing: .buffered, defer: false)
             window.contentView = view
-            view.frame = NSRect(x: 0, y: 0, width: 340, height: 500)
+            view.frame = NSRect(x: 0, y: 0, width: width, height: 500)
             view.layoutSubtreeIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.15))
             let height = ceil(view.fittingSize.height)
             guard height > 100 && height < 1500 else { throw AudioFailure("Unexpected panel height") }
-            window.setContentSize(NSSize(width: 340, height: height))
-            view.frame = NSRect(x: 0, y: 0, width: 340, height: height)
+            window.setContentSize(NSSize(width: width, height: height))
+            view.frame = NSRect(x: 0, y: 0, width: width, height: height)
             view.layoutSubtreeIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.15))
             guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
