@@ -48,7 +48,7 @@ Captured from the app running on a real Mac, with its actual device order and sy
 ## How to use it
 
 1. **Add your inputs.** Choose “加入” under “其他输入”. Put the built-in microphone last as a fallback.
-2. **Set the order.** Drag the handle on a row, or use “上移／下移” in its menu. Ordering is saved when you drop.
+2. **Set the order.** Drag the grip or device name. The dashed blue slot and the rank above the list show where the row will land. Release to save, or press Esc or drop outside the list to cancel. You can also use “上移／下移” in the row menu.
 3. **Enable automatic switching.** An unavailable input is skipped. A higher-priority input takes over after roughly two seconds of stable recovery.
 
 | Action or state | Result |

@@ -2,15 +2,18 @@ import AppKit
 import MicPriorityCore
 import SwiftUI
 
-// AppKit owns gap insertion, scrolling and drag cancellation; ordering commits only on drop.
+// AppKit handles tracking, scrolling and cancellation. Only a completed drop changes preferences.
 struct PriorityTable: NSViewRepresentable {
     static let rowHeight: CGFloat = 50
 
     @ObservedObject var controller: InputController
+    @Binding var dropRank: Int?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
-        let table = NSTableView()
+        let table = ReorderTable()
+        table.target = context.coordinator
+        table.action = #selector(Coordinator.selectInput(_:))
         table.headerView = nil
         table.style = .plain
         table.backgroundColor = .clear
@@ -20,7 +23,7 @@ struct PriorityTable: NSViewRepresentable {
         table.allowsMultipleSelection = false
         table.verticalMotionCanBeginDrag = true
         table.setAccessibilityLabel("麦克风优先级，可拖动排序")
-        table.draggingDestinationFeedbackStyle = .gap
+        table.draggingDestinationFeedbackStyle = .none
         table.registerForDraggedTypes([Coordinator.dragType])
         table.setDraggingSourceOperationMask(.move, forLocal: true)
         table.setDraggingSourceOperationMask([], forLocal: false)
@@ -43,12 +46,40 @@ struct PriorityTable: NSViewRepresentable {
         context.coordinator.syncOrder()
     }
 
+    private final class ReorderTable: NSTableView {
+        private var coordinator: Coordinator? { delegate as? Coordinator }
+
+        // Let the table distinguish a click from a drag. The menu at the
+        // trailing edge and keyboard/VoiceOver activation stay with SwiftUI.
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            let hit = super.hitTest(point)
+            guard hit != nil, NSApp.currentEvent?.type == .leftMouseDown else { return hit }
+            let location = convert(point, from: superview)
+            if location.x < bounds.maxX - PriorityRow.menuInset, row(at: location) >= 0 { return self }
+            return hit
+        }
+
+        // NSTableView skips validateDrop when the pointer returns to its
+        // starting row. Track that move too so the slot never lags behind.
+        override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+            let operation = super.draggingUpdated(sender)
+            coordinator?.previewDrop(in: self, info: sender)
+            return operation
+        }
+
+        override func draggingExited(_ sender: NSDraggingInfo?) {
+            super.draggingExited(sender)
+            coordinator?.showGap(nil)
+        }
+    }
+
     @MainActor
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         static let dragType = NSPasteboard.PasteboardType("com.local.MicPriority.priorityUID")
         var parent: PriorityTable
         weak var table: NSTableView?
-        private var dragging = false
+        private var sourceRow: Int?
+        private var gap: Int?
         private var displayedUIDs: [String]
         init(_ parent: PriorityTable) {
             self.parent = parent
@@ -57,80 +88,114 @@ struct PriorityTable: NSViewRepresentable {
         // The hosted rows observe live state. Rebuilding their native views on every
         // device scan would discard keyboard focus and interrupt the row menu.
         func syncOrder() {
-            guard !dragging else { return }
+            guard sourceRow == nil else { return }
             let latest = parent.controller.preferences.priorities.map(\.uid)
             guard latest != displayedUIDs else { return }
             displayedUIDs = latest
             table?.reloadData()
         }
+
+        @objc func selectInput(_ table: NSTableView) {
+            guard let event = NSApp.currentEvent, event.type == .leftMouseUp,
+                  table.convert(event.locationInWindow, from: nil).x >= PriorityRow.selectionInset,
+                  sourceRow == nil, displayedUIDs.indices.contains(table.clickedRow) else { return }
+            parent.controller.select(displayedUIDs[table.clickedRow])
+        }
+
         func numberOfRows(in tableView: NSTableView) -> Int { displayedUIDs.count }
-        func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { true }
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard displayedUIDs.indices.contains(row) else { return nil }
-            return NSHostingView(rootView: PriorityRow(controller: parent.controller, uid: displayedUIDs[row], index: row)
+            var index = row
+            if let gap, let sourceRow {
+                if row == gap {
+                    let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    let blue = Color(nsColor: .systemBlue)
+                    let slot = shape.fill(blue.opacity(0.10))
+                        .overlay { shape.strokeBorder(blue, style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
+                        .padding(.vertical, 1)
+                    return NSHostingView(rootView: slot)
+                }
+                if row >= sourceRow && row < gap { index += 1 }
+                if row > gap && row <= sourceRow { index -= 1 }
+            }
+            return NSHostingView(rootView: PriorityRow(controller: parent.controller, uid: displayedUIDs[index], index: row)
                 .frame(maxWidth: .infinity, maxHeight: .infinity))
         }
+
         func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-            guard !parent.controller.configurationBlocked, displayedUIDs.indices.contains(row) else { return nil }
+            guard displayedUIDs.count > 1, !parent.controller.configurationBlocked, displayedUIDs.indices.contains(row) else { return nil }
             let item = NSPasteboardItem()
             item.setString(displayedUIDs[row], forType: Self.dragType)
             return item
         }
+
         func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
                        willBeginAt screenPoint: NSPoint, forRowIndexes rowIndexes: IndexSet) {
-            dragging = true
+            guard let index = rowIndexes.first, displayedUIDs.indices.contains(index) else { return }
+            sourceRow = index
+            showGap(index)
             session.animatesToStartingPositionsOnCancelOrFail = true
-            if let index = rowIndexes.first, displayedUIDs.indices.contains(index) {
-                let name = parent.controller.name(displayedUIDs[index])
-                let appearance = tableView.effectiveAppearance
-                let preview = NSImage(size: NSSize(width: 248, height: 34), flipped: false) { bounds in
-                    appearance.performAsCurrentDrawingAppearance {
-                        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 9, yRadius: 9)
-                        NSColor.windowBackgroundColor.setFill()
-                        shape.fill()
-                        NSColor.separatorColor.withAlphaComponent(0.6).setStroke()
-                        shape.lineWidth = 0.75
-                        shape.stroke()
-
-                        let style = NSMutableParagraphStyle()
-                        style.lineBreakMode = .byTruncatingTail
-                        let title = NSMutableAttributedString(string: "\(index + 1)   ", attributes: [
-                            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
-                            .foregroundColor: NSColor.systemBlue, .paragraphStyle: style
-                        ])
-                        title.append(NSAttributedString(string: name, attributes: [
-                            .font: NSFont.systemFont(ofSize: 12, weight: .medium),
-                            .foregroundColor: NSColor.labelColor, .paragraphStyle: style
-                        ]))
-                        title.draw(in: bounds.insetBy(dx: 12, dy: 9))
-                    }
-                    return true
-                }
-                session.enumerateDraggingItems(options: [], for: tableView, classes: [NSPasteboardItem.self], searchOptions: [:]) { item, _, _ in
-                    item.setDraggingFrame(NSRect(origin: item.draggingFrame.origin, size: preview.size), contents: preview)
-                }
+            let frame = tableView.rect(ofRow: index)
+            let dark = tableView.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let row = PriorityRow(controller: parent.controller, uid: displayedUIDs[index], index: index, isPreview: true)
+                .frame(width: frame.width, height: frame.height)
+                .environment(\.colorScheme, dark ? .dark : .light)
+            let renderer = ImageRenderer(content: row)
+            renderer.scale = tableView.window?.backingScaleFactor ?? 2
+            guard let preview = renderer.nsImage else { return }
+            session.enumerateDraggingItems(options: [], for: tableView, classes: [NSPasteboardItem.self], searchOptions: [:]) { item, _, _ in
+                item.setDraggingFrame(frame, contents: preview)
             }
         }
+
         func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
                        endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-            dragging = false
-            syncOrder()
+            sourceRow = nil
+            gap = nil
+            parent.dropRank = nil
+            // Even a cancelled drag needs to replace the placeholder with a live row.
+            displayedUIDs = parent.controller.preferences.priorities.map(\.uid)
+            tableView.reloadData()
         }
+
         func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo,
                        proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
-            guard dragging, info.draggingSource as? NSTableView === tableView, !parent.controller.configurationBlocked,
-                  displayedUIDs == parent.controller.preferences.priorities.map(\.uid),
-                  info.draggingPasteboard.string(forType: Self.dragType) != nil,
-                  (0...numberOfRows(in: tableView)).contains(row) else { return [] }
-            tableView.setDropRow(row, dropOperation: .above)
-            return .move
+            guard validSource(in: tableView, info: info) != nil else { return [] }
+            previewDrop(in: tableView, info: info)
+            return gap == nil ? [] : .move
         }
+
+        func previewDrop(in tableView: NSTableView, info: NSDraggingInfo) {
+            guard sourceRow != nil, info.draggingSource as? NSTableView === tableView else { return }
+            let row = tableView.row(at: tableView.convert(info.draggingLocation, from: nil))
+            showGap(displayedUIDs.indices.contains(row) ? row : nil)
+        }
+
+        func showGap(_ target: Int?) {
+            guard target != gap, let sourceRow else { return }
+            let from = gap ?? sourceRow
+            let to = target ?? sourceRow
+            gap = target
+            parent.dropRank = target.map { $0 + 1 }
+            table?.reloadData(forRowIndexes: IndexSet(integersIn: min(from, to)...max(from, to)), columnIndexes: [0])
+        }
+
+        private func validSource(in tableView: NSTableView, info: NSDraggingInfo) -> Int? {
+            guard let sourceRow, info.draggingSource as? NSTableView === tableView,
+                  !parent.controller.configurationBlocked,
+                  displayedUIDs == parent.controller.preferences.priorities.map(\.uid),
+                  info.draggingPasteboard.string(forType: Self.dragType) == displayedUIDs[sourceRow] else { return nil }
+            return sourceRow
+        }
+
         func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo,
                        row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
-            guard self.tableView(tableView, validateDrop: info, proposedRow: row, proposedDropOperation: dropOperation) == .move,
-                  let uid = info.draggingPasteboard.string(forType: Self.dragType),
-                  let index = parent.controller.preferences.priorities.firstIndex(where: { $0.uid == uid }) else { return false }
-            parent.controller.move(from: IndexSet(integer: index), to: row)
+            // Commit the displayed slot, even at a row boundary where AppKit
+            // can propose an insertion before or after the hovered row.
+            guard let source = validSource(in: tableView, info: info), let target = gap else { return false }
+            if source != target {
+                parent.controller.move(from: [source], to: target > source ? target + 1 : target)
+            }
             return true
         }
     }

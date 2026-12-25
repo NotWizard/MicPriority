@@ -5,6 +5,7 @@ import SwiftUI
 
 // Use the back-deployed property wrapper when the SDK also offers a State macro.
 private typealias HoverState = SwiftUI.State<Bool>
+private typealias DropRankState = SwiftUI.State<Int?>
 
 struct InputMenuView: View {
     static let panelWidth: CGFloat = 344
@@ -14,6 +15,7 @@ struct InputMenuView: View {
     @ObservedObject var updater: AppUpdater
     @Environment(\.colorScheme) private var colorScheme
     @HoverState private var isMoreHovered = false
+    @DropRankState private var dropRank: Int? = nil
 
     private var theme: PopoverTheme { PopoverTheme(colorScheme) }
 
@@ -168,7 +170,9 @@ struct InputMenuView: View {
     private var prioritySection: some View {
         let count = controller.preferences.priorities.count
         return VStack(alignment: .leading, spacing: 6) {
-            sectionHeader("优先级", hint: count > 1 ? "拖动调整顺序" : nil)
+            sectionHeader("优先级",
+                          hint: dropRank.map { "松开后排第 \($0) 位" } ?? (count > 1 ? "拖动调整顺序" : nil),
+                          highlighted: dropRank != nil)
             if count == 0 {
                 Text("将常用麦克风加入列表，内置麦克风建议放在最后兜底。")
                     .font(.system(size: 11.5)).foregroundStyle(.secondary)
@@ -177,7 +181,7 @@ struct InputMenuView: View {
                     .padding(12)
                     .popoverCard(theme)
             } else {
-                PriorityTable(controller: controller)
+                PriorityTable(controller: controller, dropRank: $dropRank)
                     .frame(height: min(250, CGFloat(count) * PriorityTable.rowHeight))
                     .padding(4)
                     .popoverCard(theme)
@@ -202,12 +206,15 @@ struct InputMenuView: View {
         }
     }
 
-    private func sectionHeader(_ title: String, hint: String?) -> some View {
+    private func sectionHeader(_ title: String, hint: String?, highlighted: Bool = false) -> some View {
         HStack {
             Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
-            if let hint { Text(hint).font(.system(size: 10.5)).foregroundStyle(.tertiary) }
+            if let hint {
+                Text(hint).font(.system(size: 10.5, weight: highlighted ? .semibold : .regular))
+                    .foregroundStyle(highlighted ? AnyShapeStyle(theme.accentText) : AnyShapeStyle(.tertiary))
+            }
         }
         .padding(.horizontal, 4)
     }
@@ -290,9 +297,14 @@ struct InputMenuView: View {
 }
 
 struct PriorityRow: View {
+    // Mouse clicks on the grip/rank are inert. The trailing menu handles its own clicks.
+    static let selectionInset: CGFloat = 6 + 8 + 7 + 14 + 7
+    static let menuInset: CGFloat = 6 + 22 + 7
+
     @ObservedObject var controller: InputController
     let uid: String
     let index: Int
+    var isPreview = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @HoverState private var isHovered = false
@@ -304,21 +316,44 @@ struct PriorityRow: View {
         HStack(spacing: 7) {
             DragGripIcon()
                 .foregroundStyle(.secondary)
-                .opacity(isHovered ? 0.78 : 0.24)
+                .opacity(isPreview || isHovered ? 0.78 : 0.24)
                 .help("拖动调整优先级")
                 .accessibilityHidden(true)
-            Text("\(index + 1)")
-                .font(.system(size: 11, weight: device.isCurrent ? .semibold : .regular).monospacedDigit())
-                .foregroundStyle(device.isCurrent ? AnyShapeStyle(theme.accentText) :
-                                    device.canSelect ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
-                .frame(width: 14)
-                .accessibilityHidden(true)
+            Group {
+                if isPreview {
+                    // AppKit can cache a drag image while autoscrolling. Only the
+                    // live list and header show a destination rank.
+                    Image(systemName: "arrow.up.and.down")
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.accentText)
+                } else {
+                    Text("\(index + 1)")
+                        .font(.system(size: 11, weight: device.isCurrent ? .semibold : .regular).monospacedDigit())
+                        .foregroundStyle(device.isCurrent ? AnyShapeStyle(theme.accentText) :
+                                            device.canSelect ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+                }
+            }
+            .frame(width: 14)
+            .accessibilityHidden(true)
             InputSelectionButton(controller: controller, device: device)
-            rowMenu(device.name)
+            if isPreview {
+                Image(systemName: "ellipsis").frame(width: 22, height: 22).foregroundStyle(.secondary)
+            } else {
+                rowMenu(device.name)
+            }
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 5)
         .popoverRow(theme, current: device.isCurrent, hovered: isHovered && device.canSelect)
+        .background {
+            if isPreview {
+                RoundedRectangle(cornerRadius: 8).fill(colorScheme == .dark ? Color(white: 0.21) : .white)
+            }
+        }
+        .overlay {
+            if isPreview {
+                RoundedRectangle(cornerRadius: 8).strokeBorder(theme.accentSolid.opacity(0.65))
+            }
+        }
         .padding(.vertical, 1)
         .onHover { isHovered = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)

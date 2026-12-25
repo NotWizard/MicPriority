@@ -29,4 +29,4 @@ Ordered device membership, automatic fallback, stable recovery, temporary select
 
 ## Accessibility & Inclusion
 
-Chinese UI, system light/dark appearance, keyboard controls, VoiceOver labels, and up/down menu actions alongside native gap drag ordering. Clicking the highest available priority ends a temporary override.
+Chinese UI, system light/dark appearance, keyboard controls, VoiceOver labels, and up/down menu actions alongside full-row drag ordering with a visible destination. Clicking the highest available priority ends a temporary override.
