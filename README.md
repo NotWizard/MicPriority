@@ -1,12 +1,12 @@
-<p align="center"><img src="docs/assets/AppIcon.png" width="96" alt="MicPriority"></p>
+<p align="center"><img src="Resources/AppIcon.png" width="96" alt="MicPriority"></p>
 <h1 align="center">MicPriority</h1>
 <p align="center">给麦克风排好顺序，断联时自动接替。</p>
 <p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
 <p align="center">
-  <a href="https://github.com/NotWizard/MicPriority/releases/latest"><img src="https://img.shields.io/github/v/release/NotWizard/MicPriority?style=flat-square&label=Release&color=56856d" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/macOS-13%2B-343e38?style=flat-square&logo=apple&logoColor=white" alt="macOS 13 or later">
-  <img src="https://img.shields.io/badge/Architecture-Apple%20Silicon-56856d?style=flat-square" alt="Apple Silicon only">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/NotWizard/MicPriority?style=flat-square&color=56856d" alt="MIT license"></a>
+  <a href="https://github.com/NotWizard/MicPriority/releases/latest"><img src="https://img.shields.io/github/v/release/NotWizard/MicPriority?style=flat-square&label=Release&color=5138DB" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B-28283C?style=flat-square&logo=apple&logoColor=white" alt="macOS 13 or later">
+  <img src="https://img.shields.io/badge/Architecture-Apple%20Silicon-5138DB?style=flat-square" alt="Apple Silicon only">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/NotWizard/MicPriority?style=flat-square&color=5138DB" alt="MIT license"></a>
 </p>
 
 MicPriority 是一个原生 macOS 菜单栏小工具：把常用麦克风加入优先级，当前输入不可用时选择下一支，高优先级输入稳定恢复后再切回。没有主窗口，也不录制或保存音频。

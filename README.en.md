@@ -1,12 +1,12 @@
-<p align="center"><img src="docs/assets/AppIcon.png" width="96" alt="MicPriority"></p>
+<p align="center"><img src="Resources/AppIcon.png" width="96" alt="MicPriority"></p>
 <h1 align="center">MicPriority</h1>
 <p align="center">Set microphone priorities. Let the next input take over when one disconnects.</p>
 <p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
 <p align="center">
-  <a href="https://github.com/NotWizard/MicPriority/releases/latest"><img src="https://img.shields.io/github/v/release/NotWizard/MicPriority?style=flat-square&label=Release&color=56856d" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/macOS-13%2B-343e38?style=flat-square&logo=apple&logoColor=white" alt="macOS 13 or later">
-  <img src="https://img.shields.io/badge/Architecture-Apple%20Silicon-56856d?style=flat-square" alt="Apple Silicon only">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/NotWizard/MicPriority?style=flat-square&color=56856d" alt="MIT license"></a>
+  <a href="https://github.com/NotWizard/MicPriority/releases/latest"><img src="https://img.shields.io/github/v/release/NotWizard/MicPriority?style=flat-square&label=Release&color=5138DB" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B-28283C?style=flat-square&logo=apple&logoColor=white" alt="macOS 13 or later">
+  <img src="https://img.shields.io/badge/Architecture-Apple%20Silicon-5138DB?style=flat-square" alt="Apple Silicon only">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/NotWizard/MicPriority?style=flat-square&color=5138DB" alt="MIT license"></a>
 </p>
 
 MicPriority is a native macOS menu bar utility. Rank your preferred microphones, switch to the next available input when the current one becomes unavailable, and return when a higher-priority input recovers. There is no main window, and the app does not record or save audio.

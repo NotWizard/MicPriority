@@ -15,7 +15,9 @@ dist/MicPriority.app/Contents/MacOS/MicPriority --render-preview /absolute/path/
 
 校准参数通过应用的 UserDefaults 设置，重启生效：`recoveryDelaySeconds` 默认 2 秒、`confirmationTimeoutSeconds` 默认 1.5 秒、`temporaryDurationSeconds` 默认 1800 秒。非有限或越界参数会回退或限制范围。
 
-图标几何源在 `Sources/MicPriority/BrandArtwork.swift`，构建脚本生成单色 PDF 与不同尺寸的 ICNS。实际截图存放 `docs/assets/screenshot-macos.png`，来自 macOS 对正在运行的 MicPriority 浮窗的窗口截图；不是离屏渲染。
+App 图标和中英文 README 共用 `Resources/AppIcon.png`（1024 × 1024，透明圆角）。打包时，`scripts/render-icons.swift` 从原图生成 16 到 1024 像素的十种规格，`iconutil` 将其合成 `AppIcon.icns`。菜单栏的单色 `MenuBar.pdf` 仍由 `Sources/MicPriority/BrandArtwork.swift` 中的矢量路径单独绘制。
+
+实际截图存放 `docs/assets/screenshot-macos.png`，来自 macOS 对正在运行的 MicPriority 浮窗的窗口截图；不是离屏渲染。
 
 首个公开版本为 v0.2.1。公开 ZIP 含一个 MicPriority.app 和安装说明，SHA-256 文件用于校验下载字节。本机签名只证明制品内部完整性，没有 Developer ID 或 Apple 公证背书。当前实机环境为 Apple Silicon/macOS 27.0.1；Intel 与较旧 macOS 尚未真机验证。
 

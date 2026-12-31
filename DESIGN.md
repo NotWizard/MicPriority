@@ -6,4 +6,4 @@ Saved priorities use a view-based AppKit table. Dragging from the grip or device
 
 The current-input card shows the device name once. Temporary selection keeps “临时 · 剩 X 分” and “点击首选恢复自动” on the same line. Clicking the highest available ranked input ends the override, with no separate resume button. Other input selection lasts 30 minutes by default when automatic routing is enabled.
 
-The brand remains a monochrome template PDF in the menu bar and mint on graphite for the app icon. Help and the native About panel use this icon, and About includes a clickable GitHub repository link. No dashboard, main app window, recording meter, or silence heuristic.
+The menu bar keeps its monochrome P microphone template PDF. The app icon uses a blue-to-violet microphone stand and overlapping cyan, pink and orange shapes forming a P on a warm white tile. The app, Help, About and both READMEs share the artwork in `Resources/AppIcon.png`. About includes a clickable GitHub repository link. No dashboard, main app window, recording meter, or silence heuristic.
